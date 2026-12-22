@@ -7,6 +7,8 @@ use std::{
 
 use imessage_database::{rusqlite::Connection, tables::table::get_connection};
 
+use crate::accounts::Account;
+
 #[derive(Default)]
 pub struct Contacts {
     /// `None` marks a key that belongs to people with different names.
@@ -14,18 +16,19 @@ pub struct Contacts {
 }
 
 impl Contacts {
-    /// Read every Contacts database under `home`. Returns the index and any
+    /// Read every Contacts database in the user's home folder. Returns the index and any
     /// problems, because missing contacts should not stop a load.
-    pub fn load(home: &Path) -> (Self, Vec<String>) {
+    pub fn load(account: &Account) -> (Self, Vec<String>) {
         let mut contacts = Self::default();
         let mut problems = Vec::new();
-        let paths = database_paths(home);
+        let paths = database_paths(&account.home);
         if paths.is_empty() {
             problems.push("no Contacts database could be found".to_string());
         }
         for path in paths {
-            let result = get_connection(&path)
-                .map_err(anyhow::Error::from)
+            let result = account
+                .check_owns(&path)
+                .and_then(|()| Ok(get_connection(&path)?))
                 .and_then(|db| contacts.add(&db).map_err(anyhow::Error::from));
             if let Err(why) = result {
                 problems.push(format!("{}: {why}", path.display()));

@@ -17,7 +17,7 @@ use imessage_database::{
     },
     rusqlite::Connection,
     tables::{capabilities::Capabilities, messages::Message, table::get_connection},
-    util::{dates::to_utc, dirs::expand_home, query_context::QueryContext},
+    util::{dates::to_utc, query_context::QueryContext},
 };
 use serde_json::{Value, json};
 
@@ -73,6 +73,7 @@ impl Output {
 
 pub fn run(
     db_path: &Path,
+    home: &Path,
     folder: &Path,
     contacts: &Contacts,
     context: &QueryContext,
@@ -90,7 +91,7 @@ pub fn run(
     let chats = conversations(&db, folder, &mut summary)?;
     participants(&db, folder, contacts, &mut summary)?;
     let kept = messages(&db, folder, contacts, context, &chats, &mut summary)?;
-    attachments(&db, folder, filtered.then_some(&kept), &mut summary)?;
+    attachments(&db, home, folder, filtered.then_some(&kept), &mut summary)?;
 
     if summary.source_rows != kept.len() as u64 + summary.unreadable {
         bail!(
@@ -279,6 +280,7 @@ fn messages(
 
 fn attachments(
     db: &Connection,
+    home: &Path,
     folder: &Path,
     only: Option<&HashSet<String>>,
     summary: &mut Summary,
@@ -302,7 +304,7 @@ fn attachments(
             "attachment_id": row.get::<_, String>(0)?,
             "message_id": message,
             "filename": row.get::<_, Option<String>>(2)?,
-            "is_downloaded": path.as_deref().and_then(is_downloaded),
+            "is_downloaded": path.as_deref().and_then(|x| is_downloaded(home, x)),
             "mac_path": path,
             "mime_type": row.get::<_, Option<String>>(4)?,
             "size_bytes": row.get::<_, Option<i64>>(5)?,
@@ -314,8 +316,12 @@ fn attachments(
 }
 
 /// `None` when macOS will not let this app look at the file.
-fn is_downloaded(path: &str) -> Option<bool> {
-    match std::fs::metadata(&*expand_home(path)) {
+fn is_downloaded(home: &Path, path: &str) -> Option<bool> {
+    let file = match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => path.into(),
+    };
+    match std::fs::metadata(file) {
         Ok(file) => Some(file.is_file()),
         Err(why) if why.kind() == ErrorKind::NotFound => Some(false),
         Err(_) => None,
@@ -426,7 +432,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("chat.db");
         database(&path);
-        let summary = run(&path, folder.path(), &Contacts::default(), context).unwrap();
+        let summary = run(
+            &path,
+            folder.path(),
+            folder.path(),
+            &Contacts::default(),
+            context,
+        )
+        .unwrap();
         let read = |table: &str| {
             std::fs::read_to_string(folder.path().join(format!("{table}.ndjson"))).unwrap()
         };
@@ -466,6 +479,14 @@ mod tests {
         let reaction: Value = serde_json::from_str(&reactions).unwrap();
         assert_eq!(reaction["reaction"], "Loved");
         assert_eq!(reaction["message_id"], guid(2));
+    }
+
+    #[test]
+    fn attachment_paths_use_the_owners_home() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("x.heic"), "x").unwrap();
+        assert_eq!(is_downloaded(home.path(), "~/x.heic"), Some(true));
+        assert_eq!(is_downloaded(home.path(), "~/y.heic"), Some(false));
     }
 
     #[test]

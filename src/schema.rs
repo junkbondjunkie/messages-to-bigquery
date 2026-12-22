@@ -1,5 +1,5 @@
-//! BigQuery table definitions. Every table also gets `on_mac` and `loaded_at`,
-//! which the merge maintains.
+//! BigQuery table definitions. Every table also gets `account`, `on_mac` and
+//! `loaded_at`, which the merge maintains.
 
 use serde_json::{Value, json};
 
@@ -133,7 +133,7 @@ impl Table {
         json!({ "fields": fields })
     }
 
-    pub fn create_sql(&self, dataset: &str) -> String {
+    fn columns(&self) -> String {
         let columns: Vec<String> = self
             .fields
             .iter()
@@ -150,21 +150,40 @@ impl Table {
                 }
             })
             .collect();
+        columns.join(", ")
+    }
+
+    pub fn create_sql(&self, dataset: &str) -> String {
         format!(
-            "CREATE TABLE IF NOT EXISTS `{dataset}.{}` ({}, `on_mac` BOOL, `loaded_at` TIMESTAMP)",
+            "CREATE TABLE IF NOT EXISTS `{dataset}.{}` \
+             (`account` STRING, {}, `on_mac` BOOL, `loaded_at` TIMESTAMP)",
             self.name,
-            columns.join(", ")
+            self.columns()
         )
     }
 
-    /// Upsert staging rows by key. On a full load, rows that are no longer on
-    /// the Mac are kept and marked `on_mac = FALSE`.
-    pub fn merge_sql(&self, dataset: &str, staging: &str, full_load: bool) -> String {
-        let on: Vec<String> = self
-            .keys
-            .iter()
-            .map(|key| format!("t.`{key}` = s.`{key}`"))
-            .collect();
+    /// A staging table deletes itself after a day if a run is cut off.
+    pub fn create_staging_sql(&self, dataset: &str, staging: &str) -> String {
+        format!(
+            "CREATE TABLE `{dataset}.{staging}` ({}) OPTIONS \
+             (expiration_timestamp = TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL 1 DAY))",
+            self.columns()
+        )
+    }
+
+    /// Upsert one account's staging rows by key, leaving other accounts' rows
+    /// alone. Two people in one chat can have the same IDs, so the account is
+    /// part of every key. On a full load, the account's rows that are no longer
+    /// on the Mac are kept and marked `on_mac = FALSE`.
+    pub fn merge_sql(
+        &self,
+        dataset: &str,
+        staging: &str,
+        account: &str,
+        full_load: bool,
+    ) -> String {
+        let mut on = vec![format!("t.account = '{account}'")];
+        on.extend(self.keys.iter().map(|key| format!("t.`{key}` = s.`{key}`")));
         let set: Vec<String> = self
             .fields
             .iter()
@@ -182,20 +201,43 @@ impl Table {
             .map(|x| format!("s.`{}`", x.name))
             .collect();
         let missing = if full_load {
-            " WHEN NOT MATCHED BY SOURCE AND t.on_mac THEN UPDATE SET on_mac = FALSE"
+            format!(
+                " WHEN NOT MATCHED BY SOURCE AND t.account = '{account}' AND t.on_mac \
+                 THEN UPDATE SET on_mac = FALSE"
+            )
         } else {
-            ""
+            String::new()
         };
         format!(
             "MERGE `{dataset}.{table}` t USING `{dataset}.{staging}` s ON {on} \
              WHEN MATCHED THEN UPDATE SET {set}, on_mac = TRUE, loaded_at = CURRENT_TIMESTAMP() \
-             WHEN NOT MATCHED THEN INSERT ({names}, on_mac, loaded_at) \
-             VALUES ({values}, TRUE, CURRENT_TIMESTAMP()){missing}",
+             WHEN NOT MATCHED THEN INSERT (account, {names}, on_mac, loaded_at) \
+             VALUES ('{account}', {values}, TRUE, CURRENT_TIMESTAMP()){missing}",
             table = self.name,
             on = on.join(" AND "),
             set = set.join(", "),
             names = names.join(", "),
             values = values.join(", "),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_touches_only_its_own_account() {
+        for table in &TABLES {
+            let sql = table.merge_sql("d", "staging", "ada", true);
+            assert!(sql.contains("ON t.account = 'ada' AND t."), "{sql}");
+            assert!(
+                sql.contains("NOT MATCHED BY SOURCE AND t.account = 'ada'"),
+                "{sql}"
+            );
+            assert!(sql.contains("VALUES ('ada', "), "{sql}");
+            let partial = table.merge_sql("d", "staging", "ada", false);
+            assert!(!partial.contains("BY SOURCE"), "{partial}");
+        }
     }
 }

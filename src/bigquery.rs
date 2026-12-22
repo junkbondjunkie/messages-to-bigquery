@@ -55,7 +55,7 @@ impl BigQuery {
         )
     }
 
-    /// Replace `table` with the rows in a newline-delimited JSON file.
+    /// Add the rows in a newline-delimited JSON file to an existing table.
     pub fn load(&self, table: &str, schema: Value, file: &Path) -> Result<()> {
         let config = json!({
             "jobReference": {"projectId": self.project, "location": self.location},
@@ -65,8 +65,8 @@ impl BigQuery {
                 },
                 "schema": schema,
                 "sourceFormat": "NEWLINE_DELIMITED_JSON",
-                "writeDisposition": "WRITE_TRUNCATE",
-                "createDisposition": "CREATE_IF_NEEDED",
+                "writeDisposition": "WRITE_APPEND",
+                "createDisposition": "CREATE_NEVER",
             }},
         });
         let start = self
