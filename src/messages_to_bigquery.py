@@ -70,7 +70,8 @@ def decode(user, names):
                 row["sender_name"] = names.get(address_key(row["sender"]))
             if table == "participants":
                 row["name"] = names.get(address_key(row["address"]))
-            rows[table].append(json.dumps({**same, **row}))
+            # BigQuery would turn an emoji's two escape codes into two broken characters, so send it as it is.
+            rows[table].append(json.dumps({**same, **row}, ensure_ascii=False))
     if decoder.returncode or unreadable is None:
         raise RuntimeError("the messages could not be read, so nothing was uploaded")
     return rows, unreadable

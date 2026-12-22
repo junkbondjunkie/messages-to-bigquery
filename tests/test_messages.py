@@ -21,7 +21,7 @@ def fake_home(folder):
     db = sqlite3.connect(messages / "chat.db")
     db.executescript((ROOT / "tests/schema.sql").read_text())
     for number, values in enumerate([
-            {"text": 'snow \u2603 "quoted"\nline'}, {"text": "mine", "is_from_me": 1},
+            {"text": 'snow \u2603 \U0001f600 "quoted"\nline'}, {"text": "mine", "is_from_me": 1},
             {"text": "Loved", "associated_message_guid": f"p:0/{guid(2)}", "associated_message_type": 2000},
             {"text": "\ufffcphoto"}, {"text": "deleted"}, {"text": "a reply", "thread_originator_guid": guid(4)},
             {"text": "in no chat"}, {"attributedBody": b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x12"
@@ -72,6 +72,7 @@ class Tests(unittest.TestCase):
         names, problems = app.load_contacts(self.user.pw_dir, self.user.pw_uid)
         self.assertEqual(problems, [])
         rows, unreadable = app.decode(self.user, names)
+        self.assertTrue(any("\U0001f600" in row for row in rows["messages"]))  # Sent as it is, not as escape codes.
         rows = {table: [json.loads(row) for row in found] for table, found in rows.items()}
         self.assertEqual(unreadable, 0)
         self.assertEqual([len(found) for found in rows.values()], [7, 1, 2, 3, 1])
@@ -79,7 +80,7 @@ class Tests(unittest.TestCase):
             for row in found:
                 self.assertEqual(set(row), set(app.columns(table)))
         messages = {int(row["message_id"][:8]): row for row in rows["messages"]}
-        self.assertEqual(messages[1]["text"], 'snow \u2603 "quoted"\nline')
+        self.assertEqual(messages[1]["text"], 'snow \u2603 \U0001f600 "quoted"\nline')
         self.assertEqual((messages[1]["sender"], messages[1]["sender_name"]), ("+15551234567", "Ada Example"))
         self.assertEqual((messages[2]["sender"], messages[2]["sender_name"]), (None, None))
         self.assertEqual((messages[4]["text"], messages[4]["attachment_count"]), ("photo", 1))
