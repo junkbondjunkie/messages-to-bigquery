@@ -20,8 +20,9 @@ struct Args {
     /// BigQuery dataset, which must already exist
     #[arg(long, default_value = "message_tables")]
     dataset: String,
-    /// Service account key, or a gcloud application-default credentials file
-    #[arg(long, required_unless_present = "check")]
+    /// Service account key, or a gcloud application-default credentials file.
+    /// Without it, the BIGQUERY_ACCESS_TOKEN environment variable is used
+    #[arg(long)]
     credentials: Option<PathBuf>,
     /// Messages database. Defaults to ~/Library/Messages/chat.db
     #[arg(long)]
@@ -76,14 +77,16 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let (Some(project), Some(credentials)) = (args.project, args.credentials) else {
-        bail!("--project and --credentials are required");
-    };
+    let project = args.project.context("--project is required")?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .build()
         .into();
-    let token = auth::token(&agent, &credentials)?;
+    let token = match &args.credentials {
+        Some(path) => auth::token(&agent, path)?,
+        None => std::env::var("BIGQUERY_ACCESS_TOKEN")
+            .context("pass --credentials, or set BIGQUERY_ACCESS_TOKEN")?,
+    };
     let bq = bigquery::BigQuery::connect(agent, token, project, args.dataset)?;
 
     // Stage every table before changing any final table.

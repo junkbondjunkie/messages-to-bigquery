@@ -14,6 +14,9 @@ target/release/messages-to-bigquery --check
 target/release/messages-to-bigquery --project PROJECT_ID --credentials KEY.json
 ```
 
+For a one-off load without a key file, set `BIGQUERY_ACCESS_TOKEN` instead of
+passing `--credentials`.
+
 The process that runs it needs Full Disk Access. The BigQuery dataset
 (`message_tables` by default) must exist, and the project needs billing because
 the load uses `MERGE`.
