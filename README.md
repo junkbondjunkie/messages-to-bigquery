@@ -28,6 +28,9 @@ the load uses `MERGE`.
 `messages`, `reactions`, `conversations`, `participants` and `attachments`.
 Times are UTC. Attachment files are not uploaded, only their details.
 
+In `attachments`, `is_downloaded` is true when the file is on the Mac. It is
+blank when Messages recorded no path for the file, or macOS blocked the check.
+
 Each run loads everything and merges it by ID, so running it again does not
 create duplicates. Rows that are gone from the Mac stay in BigQuery with
 `on_mac = FALSE`. With `--since` or `--until`, nothing is marked that way.
