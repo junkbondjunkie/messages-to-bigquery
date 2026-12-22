@@ -36,6 +36,9 @@ struct Args {
     /// Read and parse everything, print counts, and upload nothing
     #[arg(long)]
     check: bool,
+    /// Load even if Contacts cannot be read, leaving names blank
+    #[arg(long)]
+    allow_missing_names: bool,
 }
 
 fn main() -> Result<()> {
@@ -56,8 +59,12 @@ fn main() -> Result<()> {
     }
 
     let (contacts, problems) = contacts::Contacts::load(&home);
-    for problem in problems {
+    for problem in &problems {
         eprintln!("warning: contact names may be missing: {problem}");
+    }
+    // Loading now would replace the names already in BigQuery with blanks.
+    if !problems.is_empty() && !args.check && !args.allow_missing_names {
+        bail!("Contacts could not be read. Use --allow-missing-names to load without names");
     }
 
     // Private to this user, and deleted when the program ends.

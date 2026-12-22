@@ -5,7 +5,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, ErrorKind, Write},
     path::Path,
 };
 
@@ -302,7 +302,7 @@ fn attachments(
             "attachment_id": row.get::<_, String>(0)?,
             "message_id": message,
             "filename": row.get::<_, Option<String>>(2)?,
-            "is_downloaded": path.as_deref().is_some_and(|x| Path::new(&*expand_home(x)).is_file()),
+            "is_downloaded": path.as_deref().and_then(is_downloaded),
             "mac_path": path,
             "mime_type": row.get::<_, Option<String>>(4)?,
             "size_bytes": row.get::<_, Option<i64>>(5)?,
@@ -311,6 +311,15 @@ fn attachments(
         summary.attachments += 1;
     }
     out.finish()
+}
+
+/// `None` when macOS will not let this app look at the file.
+fn is_downloaded(path: &str) -> Option<bool> {
+    match std::fs::metadata(&*expand_home(path)) {
+        Ok(file) => Some(file.is_file()),
+        Err(why) if why.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// UTC time, or `None` when Messages recorded no time.

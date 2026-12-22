@@ -17,7 +17,9 @@ target/release/messages-to-bigquery --project PROJECT_ID --credentials KEY.json
 For a one-off load without a key file, set `BIGQUERY_ACCESS_TOKEN` instead of
 passing `--credentials`.
 
-The process that runs it needs Full Disk Access. The BigQuery dataset
+The process that runs it needs access to `~/Library/Messages` and
+`~/Library/Application Support/AddressBook`. On macOS 27.3 or later, choose just
+those folders when adding the app in Privacy & Security. The BigQuery dataset
 (`message_tables` by default) must exist, and the project needs billing because
 the load uses `MERGE`.
 
@@ -37,6 +39,6 @@ them.
 
 `mac/install.sh PROJECT_ID` builds the app, copies it to `~/Applications`, and
 writes a launchd job that runs at login and every day at 3 AM local time while you are logged in. The
-app itself needs Full Disk Access, and needs it again after a rebuild that
+app itself needs that folder access, and needs it again after a rebuild that
 changes it. The job reads its key from `~/.config/messages-to-bigquery/key.json`
 and logs counts and errors to `~/Library/Logs/messages-to-bigquery.log`.
