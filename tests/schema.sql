@@ -1,0 +1,13 @@
+create table message(ROWID integer primary key, guid text unique, text text, service text, handle_id int, destination_caller_id text, subject text, date int, date_read int, date_delivered int, is_from_me int default 0, is_read int default 0, item_type int default 0, other_handle int default 0, share_status int default 0, share_direction int default 0, group_title text, group_action_type int default 0, associated_message_guid text, associated_message_type int default 0, balloon_bundle_id text, expressive_send_style_id text, thread_originator_guid text, thread_originator_part text, date_edited int default 0, associated_message_emoji text, attributedBody blob, message_summary_info blob, payload_data blob);
+create table chat(ROWID integer primary key, guid text, chat_identifier text, display_name text, style int, service_name text);
+create table handle(ROWID integer primary key, id text, service text);
+create table chat_handle_join(chat_id int, handle_id int);
+create table chat_message_join(chat_id int, message_id int);
+create table chat_recoverable_message_join(chat_id int, message_id int);
+create table attachment(ROWID integer primary key, guid text, filename text, uti text, mime_type text, transfer_name text, total_bytes int, is_sticker int, hide_attachment int);
+create table message_attachment_join(message_id int, attachment_id int);
+insert into chat values (1,'any;-;+15551234567','+15551234567','',45,'iMessage'),(2,'any;+;chat9','chat9','Trip',43,'iMessage');
+insert into handle values (1,'+15551234567','iMessage'),(2,'+15551234567','SMS'),(3,'b@example.com','iMessage');
+insert into chat_handle_join values (1,1),(1,2),(2,1),(2,3);
+insert into attachment values (1,'at-1','~/Library/Messages/Attachments/x.heic','public.heic','image/heic','x.heic',123,0,0);
+insert into message_attachment_join values (4,1);
