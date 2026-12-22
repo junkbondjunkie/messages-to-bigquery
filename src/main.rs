@@ -1,6 +1,7 @@
 //! Loads the Mac Messages database into BigQuery. This program decodes the
 //! database. The Python script built into it does the rest, and runs this
-//! program again as `decode` to get the rows.
+//! program again: as `read` for each user, and from there as `decode` to get
+//! the rows.
 //!
 //! macOS gives file access to the program that launchd starts, and to what that
 //! program runs. Starting here means the access goes to this app and not to

@@ -1,5 +1,5 @@
 """Run with: cargo build --release && python3 -m unittest discover tests"""
-import base64, json, os, pathlib, pwd, signal, sqlite3, subprocess, sys, tempfile, unittest
+import base64, json, os, pathlib, pwd, signal, sqlite3, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -157,8 +157,10 @@ class Tests(unittest.TestCase):
         for database in ("Messages/chat.db", "Application Support/AddressBook/AddressBook-v22.abcddb"):
             pipe = self.folder / "Library" / f"{database}-journal"
             os.mkfifo(pipe)
-            with mock.patch.object(app, "READ_LIMIT", 1), self.assertRaises(RuntimeError):
+            start = time.monotonic()
+            with mock.patch.object(app, "READ_LIMIT", 2), self.assertRaises(RuntimeError):
                 app.read(self.user)
+            self.assertGreater(time.monotonic() - start, 1.9)  # Stopped by the limit, not by a crash.
             pipe.unlink()
 
     @unittest.skipUnless(os.geteuid() == 0, "needs root")

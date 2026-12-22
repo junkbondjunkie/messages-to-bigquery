@@ -77,31 +77,29 @@ def decode(user, names):
 
 
 def read(user):
-    """Return a user's contact problems, rows and unreadable count. A separate process reads them as that user,
+    """Return a user's contact problems, rows and unreadable count. This app, started again as that user, reads them,
     so that nothing in their folder can lead to another user's files, or hold up the other users."""
-    reader, writer = os.pipe()
-    child = os.fork()
-    if not child:
-        try:
-            signal.alarm(READ_LIMIT)
-            if os.geteuid() == 0:
-                os.setgroups([])
-                os.setgid(user.pw_gid)
-                os.setuid(user.pw_uid)
-            names, problems = load_contacts(user.pw_dir, user.pw_uid)
-            with os.fdopen(writer, "w") as pipe:
-                json.dump([problems, *decode(user, names)], pipe)
-            os._exit(0)
-        except BaseException as why:
-            print(f"error: {user.pw_name}: {why}", file=sys.stderr, flush=True)
-        finally:
-            os._exit(1)
-    os.close(writer)
-    with os.fdopen(reader) as pipe:
-        result = pipe.read()
-    if os.waitpid(child, 0)[1]:
+    decoder = os.environ["MESSAGES_DECODER"]
+    switch = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if os.geteuid() == 0 else {}
+    # A new program, not a fork: macOS libraries that this one has used can crash in a fork.
+    result = subprocess.run([decoder, "read", user.pw_name, user.pw_dir, str(READ_LIMIT)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, env={"MESSAGES_DECODER": decoder}, **switch)
+    if result.returncode:
         raise RuntimeError("reading failed or took too long, so nothing was uploaded")
-    return json.loads(result)
+    return json.loads(result.stdout)
+
+
+def read_here(name, home, limit):
+    """Print what read() returns. This is what the started app runs."""
+    global READ_LIMIT
+    READ_LIMIT = int(limit)  # The decoder gets the same limit.
+    signal.alarm(READ_LIMIT)
+    user = pwd.struct_passwd((name, "", os.getuid(), os.getgid(), "", home, ""))
+    try:
+        names, problems = load_contacts(home, user.pw_uid)
+        json.dump([problems, *decode(user, names)], sys.stdout)
+    except Exception as why:
+        sys.exit(f"error: {name}: {why}")
 
 
 def sql_type(column):
@@ -254,4 +252,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["read"]:
+        read_here(*sys.argv[2:])
+    else:
+        main()
