@@ -17,13 +17,12 @@ use std::{
 };
 
 const SCRIPT: &str = include_str!("messages_to_bigquery.py");
-/// The only settings passed on, so nothing else can redirect Python.
-const KEPT: [&str; 5] = [
-    "HTTPS_PROXY",
-    "https_proxy",
-    "NO_PROXY",
-    "no_proxy",
-    "SSL_CERT_FILE",
+/// The only settings passed on, so nothing else can redirect Python. Each goes
+/// by its first name, from the first of its names that is set.
+const KEPT: [&[&str]; 3] = [
+    &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+    &["NO_PROXY", "no_proxy"],
+    &["SSL_CERT_FILE"],
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -34,13 +33,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         return extract::run(Path::new(db), Path::new(home), stdout().lock());
     }
 
+    // The installer adds a copy that any user can run, but that has no file
+    // access of its own. Only this app, which is closed to them, has that.
+    let app = env::current_exe()?;
+    let copy = app.with_file_name("decoder");
+    let decoder = if copy.exists() { copy } else { app };
+
     let mut python = Command::new("/usr/bin/python3")
         .args(["-I", "-S", "-B", "-"]) // Python's own library only, and the script from stdin
         .args(args)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("MESSAGES_DECODER", env::current_exe()?)
-        .envs(KEPT.iter().filter_map(|x| Some((x, env::var_os(x)?))))
+        .env("MESSAGES_DECODER", decoder)
+        .envs(
+            KEPT.iter()
+                .filter_map(|names| Some((names[0], names.iter().find_map(env::var_os)?))),
+        )
         .stdin(Stdio::piped())
         .spawn()?;
     python

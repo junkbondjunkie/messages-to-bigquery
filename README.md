@@ -28,8 +28,10 @@ target/release/messages-to-bigquery --project PROJECT_ID --credentials KEY.json
 cargo build --release && python3 -m unittest discover tests
 ```
 
-`KEY.json` is a service account key. Behind a proxy, set `HTTPS_PROXY`. If the
-proxy uses its own certificate, set `SSL_CERT_FILE` to a file that includes it.
+`KEY.json` is a service account key. Behind a proxy, set `HTTPS_PROXY` or
+`ALL_PROXY`. If the proxy uses its own certificate, set `SSL_CERT_FILE` to a file
+that includes it. To try a load without touching the real tables, add
+`--table-prefix test_`: it creates and fills `test_messages` and so on.
 
 macOS ties file access to the program that was started, and to what that program
 runs. Give access to this app and never to Python, because any script can use
@@ -71,9 +73,11 @@ sudo messages-to-bigquery --project PROJECT_ID --credentials KEY.json \
 ```
 
 It has to run as root, because each user's Library folder is closed to other
-users, admins included. Users are loaded one after another. If one fails, the
-others still load, that user's rows are left as they were, and the run ends with
-an error that names the user.
+users, admins included. Each user's files are read by a process that runs as that
+user, so a link in one folder can't bring in another user's messages, and a read
+that takes over 15 minutes is stopped. Users are loaded one after another. If one
+fails, the others still load, that user's rows are left as they were, and the run
+ends with an error that names the user.
 
 `mac/install-daemon.sh PROJECT_ID USER [USER...]` builds the app and writes a
 launchd job that runs as root at startup and every day at 3 AM.

@@ -1,5 +1,5 @@
 """Load Messages history from users of this Mac into BigQuery."""
-import argparse, base64, json, os, pathlib, pwd, re, sqlite3, subprocess, sys, time
+import argparse, base64, json, os, pathlib, pwd, re, signal, sqlite3, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 
 API, TOKEN_URL = "https://bigquery.googleapis.com", "https://oauth2.googleapis.com/token"
@@ -13,9 +13,7 @@ TABLES = {
     "conversations": ("conversation_id", "identifier group_name is_group service"),
     "participants": ("conversation_id address", "name"),
     "attachments": ("attachment_id message_id", "filename mac_path mime_type size_bytes is_sticker is_downloaded")}
-CONTACTS = " UNION ALL ".join(f"""SELECT {column}, ZFIRSTNAME, ZLASTNAME, ZORGANIZATION FROM {table} a
-    JOIN ZABCDRECORD r ON r.Z_PK = a.ZOWNER WHERE {column} IS NOT NULL""" for table, column in
-    [("ZABCDPHONENUMBER", "ZFULLNUMBER"), ("ZABCDEMAILADDRESS", "ZADDRESS")])
+READ_LIMIT = 15 * 60  # Seconds to read one user's messages and contacts.
 
 
 def check_owner(path, uid):
@@ -36,20 +34,23 @@ def load_contacts(home, uid):
     """Map each address to a name, or to None when people with different names share it. Also return any problems."""
     names, folder = {}, pathlib.Path(home, "Library/Application Support/AddressBook")
     paths = [*folder.glob("AddressBook-v22.abcddb"), *folder.glob("Sources/*/AddressBook-v22.abcddb")]
-    paths = [path for path in paths if path.is_file()]
+    paths = [path for path in paths if os.path.isfile(path)]
     problems = [] if paths else ["no Contacts database could be found"]
     for path in paths:
         try:
             db = sqlite3.connect(check_owner(path, uid).as_uri() + "?mode=ro", uri=True)
-            people = db.execute(CONTACTS).fetchall()
-        except (OSError, sqlite3.Error) as why:
+            for table, column in ("ZABCDPHONENUMBER", "ZFULLNUMBER"), ("ZABCDEMAILADDRESS", "ZADDRESS"):
+                for row in db.execute(f"""SELECT {column}, ZFIRSTNAME, ZLASTNAME, ZORGANIZATION FROM {table} a
+                        JOIN ZABCDRECORD r ON r.Z_PK = a.ZOWNER WHERE {column} IS NOT NULL"""):
+                    if not all(isinstance(value, (str, type(None))) for value in row):
+                        raise TypeError("a contact has a value that isn't text")
+                    address, first, last, company = ((value or "").strip() for value in row)
+                    key, name = address_key(address), f"{first} {last}".strip() or company
+                    # As bytes, lower() changes only A to Z.
+                    if key and name and (names.setdefault(key, name) or "").encode().lower() != name.encode().lower():
+                        names[key] = None
+        except (OSError, sqlite3.Error, TypeError) as why:
             problems.append(f"{path}: {why}")
-            continue
-        for address, first, last, company in people:
-            name = f"{(first or '').strip()} {(last or '').strip()}".strip() or (company or "").strip()
-            key = address_key(address)
-            if key and name and (names.setdefault(key, name) or "").lower() != name.lower():
-                names[key] = None
     return names, problems
 
 
@@ -59,7 +60,8 @@ def decode(user, names):
     same = {"account": user.pw_name, "on_mac": True, "loaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     rows, unreadable = {table: [] for table in TABLES}, None
     with subprocess.Popen([os.environ["MESSAGES_DECODER"], "decode", path, user.pw_dir],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as decoder:
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          preexec_fn=lambda: signal.alarm(READ_LIMIT)) as decoder:
         for table, row in map(json.loads, decoder.stdout):
             if table == "done":
                 unreadable = row["unreadable"]
@@ -72,6 +74,34 @@ def decode(user, names):
     if decoder.returncode or unreadable is None:
         raise RuntimeError("the messages could not be read, so nothing was uploaded")
     return rows, unreadable
+
+
+def read(user):
+    """Return a user's contact problems, rows and unreadable count. A separate process reads them as that user,
+    so that nothing in their folder can lead to another user's files, or hold up the other users."""
+    reader, writer = os.pipe()
+    child = os.fork()
+    if not child:
+        try:
+            signal.alarm(READ_LIMIT)
+            if os.geteuid() == 0:
+                os.setgroups([])
+                os.setgid(user.pw_gid)
+                os.setuid(user.pw_uid)
+            names, problems = load_contacts(user.pw_dir, user.pw_uid)
+            with os.fdopen(writer, "w") as pipe:
+                json.dump([problems, *decode(user, names)], pipe)
+            os._exit(0)
+        except BaseException as why:
+            print(f"error: {user.pw_name}: {why}", file=sys.stderr, flush=True)
+        finally:
+            os._exit(1)
+    os.close(writer)
+    with os.fdopen(reader) as pipe:
+        result = pipe.read()
+    if os.waitpid(child, 0)[1]:
+        raise RuntimeError("reading failed or took too long, so nothing was uploaded")
+    return json.loads(result)
 
 
 def sql_type(column):
@@ -173,18 +203,17 @@ def merge_sql(live, staging, account, rows):
 
 def sync(args, user):
     """Read one user's messages and load them."""
-    names, problems = load_contacts(user.pw_dir, user.pw_uid)
+    problems, rows, unreadable = read(user)
     for problem in problems:
         print(f"warning: contact names may be missing: {problem}", file=sys.stderr)
+    print(user.pw_name, {table: len(found) for table, found in rows.items()}, "unreadable:", unreadable)
     if problems and not (args.check or args.allow_missing_names):  # Blanks would replace names in BigQuery.
         raise RuntimeError("Contacts could not be read. Use --allow-missing-names to load anyway")
-    rows, unreadable = decode(user, names)
-    print(user.pw_name, {table: len(found) for table, found in rows.items()}, "unreadable:", unreadable)
     if args.check:
         return
     google, run = BigQuery(sign_in(args.credentials), args.project, args.dataset), time.time_ns()
-    live = lambda table: f"`{args.dataset}.{table}`"
-    staging = lambda table: live(f"_staging_{table}_{run}")
+    live = lambda table: f"`{args.dataset}.{args.table_prefix}{table}`"
+    staging = lambda table: f"`{args.dataset}._staging_{table}_{run}`"
     google.query(setup_sql(live, staging))
     try:
         for table in TABLES:
@@ -201,6 +230,7 @@ def main():
     parser = argparse.ArgumentParser("messages-to-bigquery", description=__doc__, allow_abbrev=False)
     parser.add_argument("--project", help="Google Cloud project ID")
     parser.add_argument("--dataset", default="message_tables", help="BigQuery dataset, which must exist")
+    parser.add_argument("--table-prefix", default="", help="put this before each table's name, to try a load safely")
     parser.add_argument("--credentials", help="service account key file")
     parser.add_argument("--user", action="append", help="Mac user to load, repeated for each. Others need root")
     parser.add_argument("--check", action="store_true", help="read everything, print counts, upload nothing")
@@ -208,6 +238,8 @@ def main():
     args, failed = parser.parse_args(), []
     if not args.check and not (args.project and args.credentials):
         parser.error("--project and --credentials are needed, unless you use --check")
+    if not re.fullmatch("[A-Za-z0-9_]*", args.table_prefix):
+        parser.error("--table-prefix can have only letters, digits and _")
     if not args.user and os.geteuid() == 0:
         parser.error("running as root, so name the users to load with --user")
     for name in dict.fromkeys(args.user or [pwd.getpwuid(os.geteuid()).pw_name]):

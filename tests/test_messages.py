@@ -1,5 +1,5 @@
 """Run with: cargo build --release && python3 -m unittest discover tests"""
-import base64, json, os, pathlib, pwd, sqlite3, subprocess, sys, tempfile, unittest
+import base64, json, os, pathlib, pwd, signal, sqlite3, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -45,13 +45,14 @@ def fake_home(folder):
 
 class Google:
     """Stands in for BigQuery and records what it was asked to do."""
-    calls, fail = [], None
+    calls, fail, sql = [], None, ""
 
     def __init__(self, *_):
         pass
 
     def query(self, sql):
         Google.calls.append(sql.split()[0])
+        Google.sql += sql
         if Google.fail and Google.fail in sql:
             raise RuntimeError("no")
 
@@ -100,7 +101,7 @@ class Tests(unittest.TestCase):
             app.check_owner(self.folder, os.getuid() + 1)
 
     def test_staging_is_dropped_even_when_the_merge_fails(self):
-        args = mock.Mock(check=False, dataset="d", allow_missing_names=False)
+        args = mock.Mock(check=False, table_prefix="try_", dataset="d", allow_missing_names=False)
         for fail in (None, "MERGE"):
             Google.calls, Google.fail = [], fail
             with mock.patch.multiple(app, BigQuery=Google, sign_in=lambda _: "token"):
@@ -113,7 +114,7 @@ class Tests(unittest.TestCase):
     def test_a_failed_drop_does_not_change_the_result(self):
         Google.calls, Google.fail = [], "DROP"
         with mock.patch.multiple(app, BigQuery=Google, sign_in=lambda _: "token"):
-            app.sync(mock.Mock(check=False, dataset="d", allow_missing_names=False), self.user)
+            app.sync(mock.Mock(check=False, table_prefix="try_", dataset="d", allow_missing_names=False), self.user)
 
     def test_a_message_without_a_date_stops_a_load(self):
         db = sqlite3.connect(self.folder / "Library/Messages/chat.db")
@@ -128,11 +129,60 @@ class Tests(unittest.TestCase):
             (contacts / "Sources" / name).mkdir(parents=True)
         (contacts / "Sources/bad/AddressBook-v22.abcddb").write_text("not a database, only text")
         os.mkfifo(contacts / "Sources/pipe/AddressBook-v22.abcddb")
+        signal.alarm(20)  # Opening the pipe would wait forever.
+        self.addCleanup(signal.alarm, 0)
         names, problems = app.load_contacts(self.user.pw_dir, self.user.pw_uid)
         self.assertEqual((names["5551234567"], len(problems)), ("Ada Example", 1))
         app.sync(mock.Mock(check=True, allow_missing_names=False), self.user)
         with self.assertRaises(RuntimeError):
-            app.sync(mock.Mock(check=False, allow_missing_names=False), self.user)
+            app.sync(mock.Mock(check=False, table_prefix="try_", allow_missing_names=False), self.user)
+        Google.calls, Google.fail = [], None
+        with mock.patch.multiple(app, BigQuery=Google, sign_in=lambda _: "token"):
+            app.sync(mock.Mock(check=False, table_prefix="try_", dataset="d", allow_missing_names=True), self.user)
+        self.assertIn("BEGIN", Google.calls)
+        self.assertIn("MERGE `d.try_messages`", Google.sql)
+        self.assertNotIn("`d.messages`", Google.sql)
+
+    def test_no_contacts_database_is_a_problem(self):
+        self.assertEqual(len(app.load_contacts(str(self.folder / "nobody"), self.user.pw_uid)[1]), 1)
+
+    def test_a_contact_that_is_not_text_is_a_problem(self):
+        db = sqlite3.connect(self.folder / "Library/Application Support/AddressBook/AddressBook-v22.abcddb")
+        db.execute("INSERT INTO ZABCDEMAILADDRESS VALUES (1, x'41')")
+        db.commit()
+        names, problems = app.load_contacts(self.user.pw_dir, self.user.pw_uid)
+        self.assertEqual((names["5551234567"], len(problems)), ("Ada Example", 1))
+
+    def test_a_read_that_hangs_is_stopped(self):
+        for database in ("Messages/chat.db", "Application Support/AddressBook/AddressBook-v22.abcddb"):
+            pipe = self.folder / "Library" / f"{database}-journal"
+            os.mkfifo(pipe)
+            with mock.patch.object(app, "READ_LIMIT", 1), self.assertRaises(RuntimeError):
+                app.read(self.user)
+            pipe.unlink()
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root")
+    def test_root_reads_as_the_user(self):
+        subprocess.run(["chown", "-R", "12345:12345", self.folder], check=True)
+        user = pwd.struct_passwd(("ada", "x", 12345, 12345, "", str(self.folder), ""))
+        self.assertEqual(len(app.read(user)[1]["messages"]), 7)
+        os.chown(self.folder, 0, 0)  # Closed to the user now, but not to root.
+        with self.assertRaises(RuntimeError):
+            app.read(user)
+
+    def test_address_keys(self):
+        self.assertEqual(app.address_key(" <Ada@Example.com>"), "ada@example.com")
+        self.assertEqual(app.address_key("+1 (555) 123-4567"), app.address_key("5551234567"))
+        self.assertIsNone(app.address_key("urn:biz:12345678901"))
+        self.assertIsNone(app.address_key("22395"))
+
+    def test_table_layout(self):
+        self.assertEqual(app.columns("attachments"), """account attachment_id message_id filename mac_path mime_type
+            size_bytes is_sticker is_downloaded on_mac loaded_at""".split())
+
+    def test_shortened_options_are_refused(self):
+        with mock.patch.object(sys, "argv", ["app", "--check", "--allow"]), self.assertRaises(SystemExit):
+            app.main()
 
     def test_signs_in_with_a_valid_signature(self):
         key = self.folder / "key.pem"

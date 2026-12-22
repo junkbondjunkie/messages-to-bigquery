@@ -46,6 +46,8 @@ else
     sudo install -o root -g wheel -m 700 target/release/messages-to-bigquery "$app"
     echo "app installed: give $app Full Disk Access in System Settings > Privacy & Security"
 fi
+# Messages are read as the user they belong to, so users must be able to run this copy.
+sudo install -o root -g wheel -m 755 target/release/messages-to-bigquery "$root/decoder"
 sudo touch "$log"
 sudo chown root:wheel "$log"
 sudo chmod 600 "$log"
