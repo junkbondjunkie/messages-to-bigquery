@@ -188,9 +188,12 @@ fn messages(
         )?;
     }
 
-    let source: i64 = db.query_row("SELECT COUNT(DISTINCT guid) FROM message", [], |row| {
-        row.get(0)
-    })?;
+    // Leaves out a message with no usable date, so that one stops the load.
+    let source: i64 = db.query_row(
+        "SELECT COUNT(DISTINCT guid) FROM message WHERE date >= ?1 AND date <= ?2",
+        [i64::MIN, i64::MAX],
+        |row| row.get(0),
+    )?;
     if source != seen.len() as i64 + unreadable {
         return Err(format!("read {} of {source} messages", seen.len()).into());
     }

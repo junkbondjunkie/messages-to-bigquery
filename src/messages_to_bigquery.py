@@ -12,7 +12,7 @@ TABLES = {
         is_removed reacted_at"""),
     "conversations": ("conversation_id", "identifier group_name is_group service"),
     "participants": ("conversation_id address", "name"),
-    "attachments": ("message_id attachment_id", "filename mac_path mime_type size_bytes is_sticker is_downloaded")}
+    "attachments": ("attachment_id message_id", "filename mac_path mime_type size_bytes is_sticker is_downloaded")}
 CONTACTS = " UNION ALL ".join(f"""SELECT {column}, ZFIRSTNAME, ZLASTNAME, ZORGANIZATION FROM {table} a
     JOIN ZABCDRECORD r ON r.Z_PK = a.ZOWNER WHERE {column} IS NOT NULL""" for table, column in
     [("ZABCDPHONENUMBER", "ZFULLNUMBER"), ("ZABCDEMAILADDRESS", "ZADDRESS")])
@@ -27,24 +27,30 @@ def check_owner(path, uid):
 
 def address_key(address):
     """Emails match in any case, and phone numbers on their last ten digits."""
-    address, digits = (address or "").strip().strip("<>").lower(), re.sub("[^0-9]", "", address or "")
+    address, digits = (address or "").strip().strip("<>"), re.sub("[^0-9]", "", address or "")
     if not address.startswith("urn:"):
-        return address if "@" in address else digits[-10:] if len(digits) >= 7 else None
+        return address.lower() if "@" in address else digits[-10:] if len(digits) >= 7 else None
 
 
 def load_contacts(home, uid):
-    """Map each address to a name, or to None when people with different names share it."""
+    """Map each address to a name, or to None when people with different names share it. Also return any problems."""
     names, folder = {}, pathlib.Path(home, "Library/Application Support/AddressBook")
     paths = [*folder.glob("AddressBook-v22.abcddb"), *folder.glob("Sources/*/AddressBook-v22.abcddb")]
-    if not paths:
-        raise FileNotFoundError("no Contacts database could be found")
-    databases = [sqlite3.connect(check_owner(path, uid).as_uri() + "?mode=ro", uri=True) for path in paths]
-    for address, first, last, company in (row for db in databases for row in db.execute(CONTACTS)):
-        name = f"{(first or '').strip()} {(last or '').strip()}".strip() or (company or "").strip()
-        key = address_key(address)
-        if key and name and (names.setdefault(key, name) or "").lower() != name.lower():
-            names[key] = None
-    return names
+    paths = [path for path in paths if path.is_file()]
+    problems = [] if paths else ["no Contacts database could be found"]
+    for path in paths:
+        try:
+            db = sqlite3.connect(check_owner(path, uid).as_uri() + "?mode=ro", uri=True)
+            people = db.execute(CONTACTS).fetchall()
+        except (OSError, sqlite3.Error) as why:
+            problems.append(f"{path}: {why}")
+            continue
+        for address, first, last, company in people:
+            name = f"{(first or '').strip()} {(last or '').strip()}".strip() or (company or "").strip()
+            key = address_key(address)
+            if key and name and (names.setdefault(key, name) or "").lower() != name.lower():
+                names[key] = None
+    return names, problems
 
 
 def decode(user, names):
@@ -77,7 +83,7 @@ def sql_type(column):
 
 def columns(table):
     """Every table also has three columns that are the same for every row in a load."""
-    return ["account", "on_mac", "loaded_at", *" ".join(TABLES[table]).split()]
+    return ["account", *" ".join(TABLES[table]).split(), "on_mac", "loaded_at"]
 
 
 def request(method, url, token=None, body=None):
@@ -167,12 +173,11 @@ def merge_sql(live, staging, account, rows):
 
 def sync(args, user):
     """Read one user's messages and load them."""
-    names = {}
-    try:
-        names = load_contacts(user.pw_dir, user.pw_uid)
-    except (OSError, sqlite3.Error) as why:  # Loading now would blank the names already in BigQuery.
-        if not args.allow_missing_names:
-            raise RuntimeError(f"Contacts could not be read ({why}). Use --allow-missing-names to load anyway")
+    names, problems = load_contacts(user.pw_dir, user.pw_uid)
+    for problem in problems:
+        print(f"warning: contact names may be missing: {problem}", file=sys.stderr)
+    if problems and not (args.check or args.allow_missing_names):  # Blanks would replace names in BigQuery.
+        raise RuntimeError("Contacts could not be read. Use --allow-missing-names to load anyway")
     rows, unreadable = decode(user, names)
     print(user.pw_name, {table: len(found) for table, found in rows.items()}, "unreadable:", unreadable)
     if args.check:
@@ -186,11 +191,14 @@ def sync(args, user):
             google.load(f"_staging_{table}_{run}", "\n".join(rows[table]).encode())
         google.query(merge_sql(live, staging, user.pw_name, rows))
     finally:
-        google.query("".join(f"DROP TABLE IF EXISTS {staging(table)};" for table in TABLES))
+        try:
+            google.query("".join(f"DROP TABLE IF EXISTS {staging(table)};" for table in TABLES))
+        except Exception as why:
+            print(f"warning: staging tables will delete themselves in a day: {why}", file=sys.stderr)
 
 
 def main():
-    parser = argparse.ArgumentParser("messages-to-bigquery", description=__doc__)
+    parser = argparse.ArgumentParser("messages-to-bigquery", description=__doc__, allow_abbrev=False)
     parser.add_argument("--project", help="Google Cloud project ID")
     parser.add_argument("--dataset", default="message_tables", help="BigQuery dataset, which must exist")
     parser.add_argument("--credentials", help="service account key file")

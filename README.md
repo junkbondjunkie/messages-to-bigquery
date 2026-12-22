@@ -25,7 +25,7 @@ target/release/messages-to-bigquery --check
 # Load
 target/release/messages-to-bigquery --project PROJECT_ID --credentials KEY.json
 # Test
-python3 -m unittest discover tests
+cargo build --release && python3 -m unittest discover tests
 ```
 
 `KEY.json` is a service account key. Behind a proxy, set `HTTPS_PROXY`. If the

@@ -68,7 +68,8 @@ class Tests(unittest.TestCase):
         os.environ["MESSAGES_DECODER"] = str(ROOT / "target/release/messages-to-bigquery")
 
     def test_rows(self):
-        names = app.load_contacts(self.user.pw_dir, self.user.pw_uid)
+        names, problems = app.load_contacts(self.user.pw_dir, self.user.pw_uid)
+        self.assertEqual(problems, [])
         rows, unreadable = app.decode(self.user, names)
         rows = {table: [json.loads(row) for row in found] for table, found in rows.items()}
         self.assertEqual(unreadable, 0)
@@ -109,10 +110,29 @@ class Tests(unittest.TestCase):
                     app.sync(args, self.user)
             self.assertEqual(Google.calls, ["CREATE", *["LOAD"] * 5, "BEGIN", "DROP"])
 
-    def test_missing_contacts_stop_a_load(self):
-        (self.folder / "Library/Application Support/AddressBook/AddressBook-v22.abcddb").unlink()
+    def test_a_failed_drop_does_not_change_the_result(self):
+        Google.calls, Google.fail = [], "DROP"
+        with mock.patch.multiple(app, BigQuery=Google, sign_in=lambda _: "token"):
+            app.sync(mock.Mock(check=False, dataset="d", allow_missing_names=False), self.user)
+
+    def test_a_message_without_a_date_stops_a_load(self):
+        db = sqlite3.connect(self.folder / "Library/Messages/chat.db")
+        db.execute("UPDATE message SET date = NULL WHERE ROWID = 7")
+        db.commit()
         with self.assertRaises(RuntimeError):
-            app.sync(mock.Mock(allow_missing_names=False), self.user)
+            app.decode(self.user, {})
+
+    def test_a_bad_contacts_database_keeps_the_other_names(self):
+        contacts = self.folder / "Library/Application Support/AddressBook"
+        for name in ("bad", "pipe"):
+            (contacts / "Sources" / name).mkdir(parents=True)
+        (contacts / "Sources/bad/AddressBook-v22.abcddb").write_text("not a database, only text")
+        os.mkfifo(contacts / "Sources/pipe/AddressBook-v22.abcddb")
+        names, problems = app.load_contacts(self.user.pw_dir, self.user.pw_uid)
+        self.assertEqual((names["5551234567"], len(problems)), ("Ada Example", 1))
+        app.sync(mock.Mock(check=True, allow_missing_names=False), self.user)
+        with self.assertRaises(RuntimeError):
+            app.sync(mock.Mock(check=False, allow_missing_names=False), self.user)
 
     def test_signs_in_with_a_valid_signature(self):
         key = self.folder / "key.pem"

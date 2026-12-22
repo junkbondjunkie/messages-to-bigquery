@@ -18,7 +18,13 @@ use std::{
 
 const SCRIPT: &str = include_str!("messages_to_bigquery.py");
 /// The only settings passed on, so nothing else can redirect Python.
-const KEPT: [&str; 3] = ["HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE"];
+const KEPT: [&str; 5] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
