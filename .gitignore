@@ -1,3 +1,4 @@
 /target
 *.json
 *.ndjson
+__pycache__/

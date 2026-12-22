@@ -31,6 +31,10 @@ for user in "$@"; do
     fi
 done
 
+# The job runs Python as root, so no other user may be able to change it.
+python=$(/usr/bin/python3 -I -c 'import os, sys; print(os.path.realpath(sys.executable))')
+[ "$(stat -f %u "$python")" -eq 0 ] || { echo "$python does not belong to root" >&2; exit 1; }
+
 PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH cargo build --release --locked
 
 # Everything the job runs or reads belongs to root, so no user can change it.
@@ -39,7 +43,7 @@ sudo install -d -o root -g wheel -m 755 "$root"
 if sudo cmp -s target/release/messages-to-bigquery "$app"; then
     echo "app unchanged"
 else
-    sudo install -o root -g wheel -m 755 target/release/messages-to-bigquery "$app"
+    sudo install -o root -g wheel -m 700 target/release/messages-to-bigquery "$app"
     echo "app installed: give $app Full Disk Access in System Settings > Privacy & Security"
 fi
 sudo touch "$log"

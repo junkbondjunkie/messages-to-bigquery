@@ -1,8 +1,20 @@
 # messages-to-bigquery
 
-A command-line app for a Mac. It reads the Messages database, decodes it with
-ReagentX's [`imessage-database`](https://crates.io/crates/imessage-database)
-library, and loads it into BigQuery. The database is only ever opened read-only.
+A command-line app for a Mac. It reads the Messages database and loads it into
+BigQuery. The database is only ever opened read-only.
+
+It is one program with two parts:
+
+| Part | What it does | Direct dependencies |
+| --- | --- | --- |
+| Rust, `src/main.rs` and `src/extract.rs` | Decodes the Messages database and prints it as JSON | ReagentX's [`imessage-database`](https://crates.io/crates/imessage-database), `serde_json` |
+| Python, `src/messages_to_bigquery.py` | Adds contact names, signs in to Google, uploads and merges | None |
+
+The Python part is built into the Rust program and runs with the Mac's
+`/usr/bin/python3` (3.9 or later), which comes with Xcode or its Command Line
+Tools. It can only import Python's standard library. It signs in with the Mac's
+`/usr/bin/openssl`. `Cargo.lock` also lists the indirect packages, about 55 on a
+Mac, nearly all from `imessage-database`.
 
 ## Run it
 
@@ -12,10 +24,16 @@ cargo build --release
 target/release/messages-to-bigquery --check
 # Load
 target/release/messages-to-bigquery --project PROJECT_ID --credentials KEY.json
+# Test
+python3 -m unittest discover tests
 ```
 
-For a one-off load without a key file, set `BIGQUERY_ACCESS_TOKEN` instead of
-passing `--credentials`.
+`KEY.json` is a service account key. Behind a proxy, set `HTTPS_PROXY`. If the
+proxy uses its own certificate, set `SSL_CERT_FILE` to a file that includes it.
+
+macOS ties file access to the program that was started, and to what that program
+runs. Give access to this app and never to Python, because any script can use
+Python.
 
 The process that runs it needs access to `~/Library/Messages` and
 `~/Library/Application Support/AddressBook`. On macOS 27.3 or later, choose just
@@ -37,7 +55,8 @@ well as the ID.
 
 Each run loads everything and merges it by account and ID, so running it again
 does not create duplicates. Rows that are gone from the Mac stay in BigQuery with
-`on_mac = FALSE`. With `--since` or `--until`, nothing is marked that way.
+`on_mac = FALSE`. All five tables change together, and only if BigQuery's counts
+match the Mac's. Otherwise none do.
 
 A message that belongs to several conversations is stored once, under one of
 them.
@@ -53,8 +72,8 @@ sudo messages-to-bigquery --project PROJECT_ID --credentials KEY.json \
 
 It has to run as root, because each user's Library folder is closed to other
 users, admins included. Users are loaded one after another. If one fails, the
-others still load, that user's rows are left as they were or partly updated, and
-the run ends with an error that names the user. The next run repairs it.
+others still load, that user's rows are left as they were, and the run ends with
+an error that names the user.
 
 `mac/install-daemon.sh PROJECT_ID USER [USER...]` builds the app and writes a
 launchd job that runs as root at startup and every day at 3 AM.
