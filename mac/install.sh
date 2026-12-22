@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the app, copy it to ~/Applications, and write the 30-minute schedule.
+# Build the app, copy it to ~/Applications, and write the daily schedule.
 # Usage: mac/install.sh PROJECT_ID
 set -eu
 project=${1:?usage: mac/install.sh PROJECT_ID}

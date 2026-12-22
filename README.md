@@ -36,7 +36,7 @@ them.
 ## Schedule it
 
 `mac/install.sh PROJECT_ID` builds the app, copies it to `~/Applications`, and
-writes a launchd job that runs every 30 minutes while you are logged in. The
+writes a launchd job that runs at login and every day at 3 AM local time while you are logged in. The
 app itself needs Full Disk Access, and needs it again after a rebuild that
 changes it. The job reads its key from `~/.config/messages-to-bigquery/key.json`
 and logs counts and errors to `~/Library/Logs/messages-to-bigquery.log`.
